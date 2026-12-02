@@ -175,4 +175,92 @@ with t1:
                 "Fallas": st.column_config.ProgressColumn(
                     "Incidencias", min_value=0, max_value=max(max_fallas, 1), format="%d"
                 ),
-                "Criticas":
+                "Criticas": "Críticas",
+                "Sugerencia IT": "Diagnóstico"
+            }
+        )
+
+with t2:
+    with st.container(border=True):
+        st.markdown("#### 👨‍💻 Rendimiento por Técnico")
+        rend_tecnicos = (
+            df_filtrado.groupby("tecnico_asignado")
+            .agg(
+                Asignados=("numero_ticket", "count"),
+                Resueltos=("estado", lambda s: int((s == "Resuelto").sum())),
+                Pendientes=("estado", lambda s: int((s != "Resuelto").sum()))
+            )
+            .reset_index()
+        )
+        rend_tecnicos["Efectividad"] = (rend_tecnicos["Resueltos"] / rend_tecnicos["Asignados"] * 100).round(1)
+        rend_tecnicos = rend_tecnicos.sort_values(by="Asignados", ascending=False)
+
+        st.dataframe(
+            rend_tecnicos,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "tecnico_asignado": "Agente Técnico",
+                "Efectividad": st.column_config.ProgressColumn(
+                    "Tasa Cierre", min_value=0, max_value=100, format="%.1f%%"
+                )
+            }
+        )
+
+st.markdown("---")
+
+# --- EXPORTACIÓN A EXCEL (.XLSX) Y REPORTE EJECUTIVO IMPRIMIBLE ---
+with st.container(border=True):
+    st.markdown("#### 📄 Exportación de Datos e Informe Ejecutivo")
+    e1, e2 = st.columns([1.2, 1])
+
+    with e1:
+        observaciones_rep = st.text_area(
+            "Conclusiones / Observaciones para el Informe Ejecutivo (opcional):",
+            value=(
+                f"Durante el período analizado se registraron {total} incidentes con una tasa de resolución del {tasa_res:.1f}%. "
+                f"El activo con mayor reincidencia es {codigo_top} ({cant_top} fallas) y el área de mayor demanda es {area_top}. "
+                f"{proyeccion_texto.replace('**', '')}"
+            ),
+            height=95
+        )
+
+    with e2:
+        # 1. Preparar Excel multipestaña en memoria
+        buffer_excel = io.BytesIO()
+        df_export_tickets = df_filtrado.drop(columns=["fecha_dt", "mes"], errors="ignore")
+        with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
+            df_export_tickets.to_excel(writer, sheet_name="Tickets_Filtrados", index=False)
+            top_activos.to_excel(writer, sheet_name="Top_Activos_Criticos", index=False)
+            rend_tecnicos.to_excel(writer, sheet_name="Rendimiento_Tecnicos", index=False)
+            serie_mensual.to_excel(writer, sheet_name="Evolucion_Mensual", index=False)
+        buffer_excel.seek(0)
+
+        st.download_button(
+            label="📥 Descargar Estadísticas en Excel (.xlsx)",
+            data=buffer_excel,
+            file_name=f"estadisticas_munidesk_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+
+        # 2. Preparar Reporte Ejecutivo HTML/PDF
+        filtros_desc = f"Secretaría: {sel_sec} | Estado: {sel_est} | Técnico: {sel_tec}"
+        kpis_dict = {
+            "fecha_emision": datetime.now().strftime("%d/%m/%Y %H:%M"),
+            "total": total,
+            "resueltos": resueltos,
+            "pendientes": pendientes,
+            "tasa": f"{tasa_res:.1f}%",
+            "mttr": f"{mttr_horas:.1f} hs"
+        }
+        html_reporte = generar_html_reporte_ejecutivo(df_export_tickets, filtros_desc, kpis_dict, observaciones_rep)
+
+        st.download_button(
+            label="🖨️ Descargar Informe Ejecutivo (HTML / Imprimir PDF)",
+            data=html_reporte,
+            file_name=f"informe_ejecutivo_ssj_{datetime.now().strftime('%Y%m%d_%H%M')}.html",
+            mime="text/html",
+            type="primary",
+            use_container_width=True
+        )
