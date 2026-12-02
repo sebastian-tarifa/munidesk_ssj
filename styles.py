@@ -85,10 +85,20 @@ def aplicar_estilos_web():
             border-radius: 10px;
             box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
         }
-        div[data-testid="stMetric"] label {
-            color: #94a3b8 !important;
-            font-size: 0.85rem !important;
-            font-weight: 600 !important;
+      div[data-testid="stMetricValue"] {
+            color: #f8fafc !important;
+            font-size: 1.35rem !important;
+            font-weight: 700 !important;
+            line-height: 1.25 !important;
+            white-space: normal !important;
+            overflow-wrap: break-word !important;
+            word-break: normal !important;
+            max-width: 100% !important;
+        }
+        div[data-testid="stMetricValue"] > div {
+            white-space: normal !important;
+            overflow-wrap: break-word !important;
+            max-width: 100% !important;
         }
         div[data-testid="stMetricValue"] {
             color: #f8fafc !important;
