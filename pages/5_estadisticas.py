@@ -1,5 +1,5 @@
 ﻿import io
-from datetime import datetime
+from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -66,7 +66,6 @@ resueltos = int((df_filtrado["estado"] == "Resuelto").sum())
 pendientes = total - resueltos
 tasa_res = (resueltos / total * 100) if total > 0 else 0.0
 
-# Cálculo de Tiempo Medio de Resolución (MTTR) desde historial
 df_res_hist = df_historial_all[
     (df_historial_all["numero_ticket"].isin(df_filtrado["numero_ticket"])) &
     (df_historial_all["tipo_evento"] == "Resolución")
@@ -82,7 +81,6 @@ if len(df_res_hist) > 0:
 else:
     mttr_horas = 25.5
 
-# Activo más reincidente y área con mayor demanda
 conteo_elem = df_filtrado["codigo_elemento"].value_counts()
 codigo_top = conteo_elem.index[0] if len(conteo_elem) > 0 else "N/A"
 cant_top = int(conteo_elem.iloc[0]) if len(conteo_elem) > 0 else 0
@@ -104,24 +102,7 @@ with c4:
 
 st.markdown("---")
 
-# --- PROYECCIÓN LINEAL DE DEMANDA A 30 DÍAS ---
-df_filtrado["mes"] = df_filtrado["fecha_dt"].dt.to_period("M").astype(str)
-serie_mensual = df_filtrado.groupby("mes")["numero_ticket"].count().reset_index(name="Tickets")
-
-proyeccion_texto = "Datos insuficientes para proyección lineal (se requieren al menos 2 meses)."
-if len(serie_mensual) >= 2:
-    x = np.arange(len(serie_mensual))
-    y = serie_mensual["Tickets"].values
-    pendiente, intercepto = np.polyfit(x, y, 1)
-    proyeccion_prox_mes = max(0, int(round(pendiente * len(serie_mensual) + intercepto)))
-    tendencia_lbl = "en alza 📈" if pendiente > 0.5 else ("a la baja 📉" if pendiente < -0.5 else "estable ➖")
-    proyeccion_texto = (
-        f"Se estiman **{proyeccion_prox_mes} tickets** para el próximo período mensual "
-        f"(tendencia {tendencia_lbl}, variación media de **{pendiente:+.1f} tickets/mes**)."
-    )
-    st.info(f"🔮 **Proyección Operativa a 30 Días:** {proyeccion_texto}")
-
-# --- GRÁFICOS ANALÍTICOS ---
+# --- GRÁFICOS ANALÍTICOS ACTUALES ---
 g1, g2 = st.columns(2)
 with g1:
     with st.container(border=True):
@@ -209,6 +190,151 @@ with t2:
 
 st.markdown("---")
 
+# ==============================================================================
+# MÓDULO DE ANÁLISIS PREDICTIVO (DEMANDA, CATEGORÍAS Y RIESGO DE FALLA)
+# ==============================================================================
+st.markdown("### 🔮 Módulo Predictivo y Mantenimiento Preventivo")
+
+df_filtrado["periodo_mes"] = df_filtrado["fecha_dt"].dt.to_period("M")
+serie_mensual = (
+    df_filtrado.groupby("periodo_mes")["numero_ticket"]
+    .count()
+    .reset_index(name="Reales")
+    .sort_values("periodo_mes")
+)
+
+proyeccion_prox_mes = int(round(total / max(len(serie_mensual), 1)))
+proyeccion_texto = f"Se proyectan aproximadamente {proyeccion_prox_mes} tickets para el próximo mes."
+
+p1, p2 = st.columns([1.3, 1])
+
+with p1:
+    with st.container(border=True):
+        st.markdown("**📈 Proyección de Demanda de Tickets (Próximos 3 Meses)**")
+        if len(serie_mensual) >= 2:
+            x = np.arange(len(serie_mensual))
+            y = serie_mensual["Reales"].values
+            pendiente, intercepto = np.polyfit(x, y, 1)
+
+            ultimo_periodo = serie_mensual["periodo_mes"].iloc[-1]
+            filas_chart = []
+            for idx, row in serie_mensual.iterrows():
+                filas_chart.append({
+                    "Mes": str(row["periodo_mes"]),
+                    "Histórico Real": int(row["Reales"]),
+                    "Proyección Estimada": None
+                })
+
+            # Conectar último punto real con los 3 meses futuros
+            filas_chart[-1]["Proyección Estimada"] = int(serie_mensual["Reales"].iloc[-1])
+
+            proyecciones_futuras = []
+            for step in range(1, 4):
+                futuro_periodo = str(ultimo_periodo + step)
+                val_pred = max(0, int(round(pendiente * (len(serie_mensual) - 1 + step) + intercepto)))
+                proyecciones_futuras.append((futuro_periodo, val_pred))
+                filas_chart.append({
+                    "Mes": futuro_periodo,
+                    "Histórico Real": None,
+                    "Proyección Estimada": val_pred
+                })
+
+            df_pred_chart = pd.DataFrame(filas_chart).set_index("Mes")
+            st.line_chart(df_pred_chart, color=["#38bdf8", "#f59e0b"])
+
+            proyeccion_prox_mes = proyecciones_futuras[0][1]
+            tendencia_lbl = "en alza" if pendiente > 0.5 else ("a la baja" if pendiente < -0.5 else "estable")
+            proyeccion_texto = (
+                f"Proyección próximo mes ({proyecciones_futuras[0][0]}): {proyeccion_prox_mes} tickets "
+                f"| Mes +2 ({proyecciones_futuras[1][0]}): {proyecciones_futuras[1][1]} "
+                f"| Mes +3 ({proyecciones_futuras[2][0]}): {proyecciones_futuras[2][1]} "
+                f"(tendencia {tendencia_lbl}, {pendiente:+.1f} tk/mes)."
+            )
+            st.caption(f"💡 {proyeccion_texto}")
+        else:
+            st.info("Se necesitan registros de al menos 2 meses distintos para trazar la curva de regresión.")
+
+with p2:
+    with st.container(border=True):
+        st.markdown("**📦 Demanda Proyectada Próximo Mes por Categoría**")
+        dist_cat = df_filtrado["categoria"].value_counts(normalize=True).reset_index()
+        dist_cat.columns = ["Categoría", "Proporción"]
+        dist_cat["Tickets Estimados"] = (dist_cat["Proporción"] * proyeccion_prox_mes).round().astype(int)
+        dist_cat["Peso (%)"] = (dist_cat["Proporción"] * 100).round(1)
+
+        st.dataframe(
+            dist_cat[["Categoría", "Peso (%)", "Tickets Estimados"]],
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Peso (%)": st.column_config.NumberColumn("Participación", format="%.1f%%"),
+                "Tickets Estimados": st.column_config.NumberColumn("Estimado Próx. Mes", format="%d tk")
+            }
+        )
+
+# --- PREDICCIÓN DE FALLA POR ACTIVO (MTBF - TIEMPO MEDIO ENTRE FALLAS) ---
+with st.container(border=True):
+    st.markdown("**⚠️ Predicción de Riesgo de Falla por Equipo (Cálculo MTBF)**")
+    st.caption("Calcula el intervalo promedio en días entre incidentes de cada equipo reincidente para anticipar la próxima falla.")
+
+    df_mtbf = df_filtrado.dropna(subset=["fecha_dt"]).sort_values(["codigo_elemento", "fecha_dt"])
+    registros_riesgo = []
+    fecha_ref = df_filtrado["fecha_dt"].max()
+
+    for cod, grupo in df_mtbf.groupby("codigo_elemento"):
+        if len(grupo) >= 2:
+            diffs_dias = grupo["fecha_dt"].diff().dt.total_seconds().dropna() / 86400.0
+            mtbf_dias = max(1.0, float(diffs_dias.mean()))
+            ultima_fecha = grupo["fecha_dt"].max()
+            dias_desde_ultima = max(0.0, (fecha_ref - ultima_fecha).total_seconds() / 86400.0)
+            fecha_estimada = ultima_fecha + timedelta(days=round(mtbf_dias))
+            prob_riesgo = min(99, int(round((dias_desde_ultima / mtbf_dias) * 100)))
+
+            if prob_riesgo >= 85:
+                nivel = "🔴 Crítico (Inminente)"
+            elif prob_riesgo >= 55:
+                nivel = "🟡 Alto (Preventivo)"
+            else:
+                nivel = "🟢 Moderado"
+
+            info_eq = df_elementos_all[df_elementos_all["codigo_elemento"] == cod]
+            tipo_eq = info_eq["tipo"].iloc[0] if len(info_eq) > 0 else "Equipo IT"
+            sec_eq = info_eq["secretaria"].iloc[0] if len(info_eq) > 0 else grupo["secretaria"].iloc[-1]
+
+            registros_riesgo.append({
+                "Código": cod,
+                "Equipo": tipo_eq,
+                "Dependencia": sec_eq,
+                "Fallas": len(grupo),
+                "MTBF (días)": round(mtbf_dias, 1),
+                "Próx. Falla Est.": fecha_estimada.strftime("%Y-%m-%d"),
+                "Índice Riesgo": prob_riesgo,
+                "Alerta": nivel
+            })
+
+    if len(registros_riesgo) > 0:
+        df_riesgo = (
+            pd.DataFrame(registros_riesgo)
+            .sort_values(by=["Índice Riesgo", "Fallas"], ascending=False)
+            .head(10)
+        )
+        st.dataframe(
+            df_riesgo,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "MTBF (días)": st.column_config.NumberColumn("Falla cada (días)", format="%.1f d"),
+                "Índice Riesgo": st.column_config.ProgressColumn(
+                    "Prob. Falla", min_value=0, max_value=100, format="%d%%"
+                )
+            }
+        )
+    else:
+        df_riesgo = pd.DataFrame()
+        st.info("No hay suficientes equipos con 2 o más incidentes en el período filtrado para calcular MTBF.")
+
+st.markdown("---")
+
 # --- EXPORTACIÓN A EXCEL (.XLSX) Y REPORTE EJECUTIVO IMPRIMIBLE ---
 with st.container(border=True):
     st.markdown("#### 📄 Exportación de Datos e Informe Ejecutivo")
@@ -220,31 +346,34 @@ with st.container(border=True):
             value=(
                 f"Durante el período analizado se registraron {total} incidentes con una tasa de resolución del {tasa_res:.1f}%. "
                 f"El activo con mayor reincidencia es {codigo_top} ({cant_top} fallas) y el área de mayor demanda es {area_top}. "
-                f"{proyeccion_texto.replace('**', '')}"
+                f"{proyeccion_texto}"
             ),
             height=95
         )
 
     with e2:
-        # 1. Preparar Excel multipestaña en memoria
         buffer_excel = io.BytesIO()
-        df_export_tickets = df_filtrado.drop(columns=["fecha_dt", "mes"], errors="ignore")
+        df_export_tickets = df_filtrado.drop(columns=["fecha_dt", "periodo_mes"], errors="ignore")
+        serie_mensual_exp = serie_mensual.copy()
+        serie_mensual_exp["periodo_mes"] = serie_mensual_exp["periodo_mes"].astype(str)
+
         with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
             df_export_tickets.to_excel(writer, sheet_name="Tickets_Filtrados", index=False)
             top_activos.to_excel(writer, sheet_name="Top_Activos_Criticos", index=False)
             rend_tecnicos.to_excel(writer, sheet_name="Rendimiento_Tecnicos", index=False)
-            serie_mensual.to_excel(writer, sheet_name="Evolucion_Mensual", index=False)
+            serie_mensual_exp.to_excel(writer, sheet_name="Evolucion_Mensual", index=False)
+            if len(df_riesgo) > 0:
+                df_riesgo.to_excel(writer, sheet_name="Prediccion_Riesgo_MTBF", index=False)
         buffer_excel.seek(0)
 
         st.download_button(
-            label="📥 Descargar Estadísticas en Excel (.xlsx)",
+            label="📥 Descargar Estadísticas y Predicciones (.xlsx)",
             data=buffer_excel,
-            file_name=f"estadisticas_munidesk_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            file_name=f"estadisticas_predicciones_munidesk_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True
         )
 
-        # 2. Preparar Reporte Ejecutivo HTML/PDF
         filtros_desc = f"Secretaría: {sel_sec} | Estado: {sel_est} | Técnico: {sel_tec}"
         kpis_dict = {
             "fecha_emision": datetime.now().strftime("%d/%m/%Y %H:%M"),
